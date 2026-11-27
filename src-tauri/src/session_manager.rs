@@ -5272,6 +5272,10 @@ impl SessionManager {
         let (position, size) = Self::initial_hidden_child_rect(&window);
         let webview = window.add_child(builder, position, size)
           .map_err(|_| "无法打开该账号的会话资料，请重试".to_string())?;
+        if let Err(err) = platform::configure_windows_proxy_auth(&webview, proxy.as_ref()).await {
+          let _ = webview.close();
+          return Err(err);
+        }
         let _ = webview.hide();
         webview
       }
@@ -5333,6 +5337,10 @@ impl SessionManager {
         let webview = window
           .add_child(builder, position, size)
           .map_err(|_| "无法打开该账号的会话资料".to_string())?;
+        if let Err(err) = platform::configure_windows_proxy_auth(&webview, proxy.as_ref()).await {
+          let _ = webview.close();
+          return Err(err);
+        }
         let _ = webview.hide();
         webview
       }
@@ -5465,6 +5473,13 @@ impl SessionManager {
           let temp_wv = window
             .add_child(builder, position, size)
             .map_err(|_| "无法创建 Cookie 导入视图，请重试".to_string())?;
+          #[cfg(windows)]
+          if let Err(err) =
+            platform::configure_windows_proxy_auth(&temp_wv, proxy.as_ref()).await
+          {
+            let _ = temp_wv.close();
+            return Err(err);
+          }
           let _ = temp_wv.hide();
           (temp_wv, true)
         }
@@ -8000,6 +8015,13 @@ impl SessionManager {
 
       match result {
         Ok(webview) => {
+          #[cfg(windows)]
+          if let Err(err) =
+            platform::configure_windows_proxy_auth(&webview, proxy_url.as_ref()).await
+          {
+            let _ = webview.close();
+            return Err(err);
+          }
           let keep_behind = {
             let locked = self.inner.lock().await;
             cfg!(target_os = "macos")
@@ -9293,6 +9315,14 @@ impl SessionManager {
     let Ok(temp_wv) = window.add_child(builder, position, size) else {
       return;
     };
+    #[cfg(windows)]
+    if platform::configure_windows_proxy_auth(&temp_wv, proxy.as_ref())
+      .await
+      .is_err()
+    {
+      let _ = temp_wv.close();
+      return;
+    }
     let _ = temp_wv.hide();
 
     let run_probe = async {

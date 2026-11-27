@@ -217,7 +217,7 @@ fn default_filename_for_platform(version: &str, url: &str) -> String {
   let ver = clean_version(version);
   match crate::platform::current_platform_name() {
     "macos" => format!("account-manager-{ver}-macos.app.tar.gz"),
-    "windows" => format!("account-manager-{ver}-windows-setup.exe"),
+    "windows" => format!("account-manager-windows-x64.exe"),
     "android" => format!("account-manager-{ver}-android.apk"),
     "ios" => "account-manager-ios-unsigned.ipa".to_string(),
     _ => format!("account-manager-{ver}.bin"),
@@ -236,7 +236,12 @@ fn select_github_asset<'a>(assets: &'a [GithubAsset], platform: &str) -> Option<
       }),
     "windows" => assets
       .iter()
-      .find(|a| a.name.to_ascii_lowercase().ends_with("-setup.exe"))
+      .find(|a| a.name.to_ascii_lowercase().ends_with("-windows-x64.exe"))
+      .or_else(|| {
+        assets
+          .iter()
+          .find(|a| a.name.to_ascii_lowercase().ends_with("-setup.exe"))
+      })
       .or_else(|| {
         assets
           .iter()
@@ -782,37 +787,97 @@ fi"#;
 }
 
 #[cfg(windows)]
-async fn install_windows_update(
+fn windows_directory_is_writable(directory: &std::path::Path) -> bool {
+  let probe = directory.join(format!(
+    ".maam-write-probe-{}.tmp",
+    uuid::Uuid::new_v4().simple()
+  ));
+  match std::fs::OpenOptions::new()
+    .write(true)
+    .create_new(true)
+    .open(&probe)
+  {
+    Ok(file) => {
+      drop(file);
+      let _ = std::fs::remove_file(probe);
+      true
+    }
+    Err(_) => false,
+  }
+}
+
+#[cfg(windows)]
+async fn install_windows_portable_update(
   app: &AppHandle,
   dest_path: &std::path::Path,
   downloaded: u64,
 ) -> Result<InstallUpdateOutcome, String> {
-  let lower_name = dest_path
-    .file_name()
-    .and_then(|n| n.to_str())
-    .unwrap_or("")
-    .to_ascii_lowercase();
-  if !lower_name.ends_with(".exe") {
-    return Err("不支持的 Windows 安装包格式".to_string());
+  let current_exe = std::env::current_exe().map_err(|e| format!("定位当前程序失败: {e}"))?;
+  let current_dir = current_exe
+    .parent()
+    .ok_or_else(|| "无法定位当前程序目录".to_string())?;
+
+  if !windows_directory_is_writable(current_dir) {
+    if let Some(folder) = dest_path.parent() {
+      let _ = open::that_detached(folder);
+    }
+    let msg = "更新文件已下载。当前程序目录不可写，请退出叠号后手动用新 exe 覆盖当前程序。";
+    emit_progress(app, "ready", downloaded, Some(downloaded), Some(100), msg);
+    return Ok(InstallUpdateOutcome {
+      status: "manual_install".to_string(),
+      message: msg.to_string(),
+    });
   }
 
-  emit_progress(
-    app,
-    "installing",
-    downloaded,
-    Some(downloaded),
-    Some(100),
-    "正在启动安装程序...",
-  );
+  let script_path = dest_path.with_file_name(format!(
+    ".maam-install-update-{}.ps1",
+    std::process::id()
+  ));
+  let script = r#"
+param([int]$ProcessId, [string]$SourceExe, [string]$TargetExe)
+$ErrorActionPreference = 'Stop'
+$deadline = (Get-Date).AddSeconds(30)
+while (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue) {
+  if ((Get-Date) -ge $deadline) { exit 2 }
+  Start-Sleep -Milliseconds 100
+}
+$backup = "$TargetExe.maam-backup"
+try {
+  if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force }
+  if (Test-Path -LiteralPath $TargetExe) {
+    Move-Item -LiteralPath $TargetExe -Destination $backup -Force
+  }
+  Move-Item -LiteralPath $SourceExe -Destination $TargetExe -Force
+  Start-Process -FilePath $TargetExe -WorkingDirectory (Split-Path -Parent $TargetExe)
+  if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force }
+} catch {
+  if ((Test-Path -LiteralPath $backup) -and !(Test-Path -LiteralPath $TargetExe)) {
+    Move-Item -LiteralPath $backup -Destination $TargetExe -Force
+  }
+  exit 1
+}
+"#;
+  std::fs::write(&script_path, script).map_err(|e| format!("创建更新脚本失败: {e}"))?;
 
-  std::process::Command::new(dest_path)
-    .args(["/P", "/UPDATE", "/R"])
+  std::process::Command::new("powershell.exe")
+    .args([
+      "-NoProfile",
+      "-NonInteractive",
+      "-WindowStyle",
+      "Hidden",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+    ])
+    .arg(&script_path)
+    .arg(std::process::id().to_string())
+    .arg(dest_path)
+    .arg(current_exe)
     .spawn()
-    .map_err(|e| format!("启动安装程序失败: {e}"))?;
+    .map_err(|e| format!("启动主程序更新任务失败: {e}"))?;
 
-  let msg = "已启动安装程序，正在退出并完成替换...";
+  let msg = "更新已就绪，正在替换并重启主程序...";
   emit_progress(app, "ready", downloaded, Some(downloaded), Some(100), msg);
-
   let app_clone = app.clone();
   tauri::async_runtime::spawn(async move {
     tokio::time::sleep(std::time::Duration::from_millis(350)).await;
@@ -823,6 +888,53 @@ async fn install_windows_update(
     status: "restarting".to_string(),
     message: msg.to_string(),
   })
+}
+
+#[cfg(windows)]
+async fn install_windows_update(
+  app: &AppHandle,
+  dest_path: &std::path::Path,
+  downloaded: u64,
+) -> Result<InstallUpdateOutcome, String> {
+  let lower_name = dest_path
+    .file_name()
+    .and_then(|n| n.to_str())
+    .unwrap_or("")
+    .to_ascii_lowercase();
+  if lower_name.ends_with("-setup.exe") {
+    emit_progress(
+      app,
+      "installing",
+      downloaded,
+      Some(downloaded),
+      Some(100),
+      "正在启动安装程序...",
+    );
+
+    std::process::Command::new(dest_path)
+      .args(["/P", "/UPDATE", "/R"])
+      .spawn()
+      .map_err(|e| format!("启动安装程序失败: {e}"))?;
+
+    let msg = "已启动安装程序，正在退出并完成替换...";
+    emit_progress(app, "ready", downloaded, Some(downloaded), Some(100), msg);
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+      tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+      app_clone.exit(0);
+    });
+
+    return Ok(InstallUpdateOutcome {
+      status: "restarting".to_string(),
+      message: msg.to_string(),
+    });
+  }
+
+  if lower_name.ends_with(".exe") {
+    return install_windows_portable_update(app, dest_path, downloaded).await;
+  }
+
+  Err("不支持的 Windows 安装包格式".to_string())
 }
 
 pub async fn download_and_install_update(

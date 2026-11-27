@@ -332,7 +332,10 @@ pub fn parse_account_proxy(raw: &str) -> Result<Option<url::Url>, String> {
   if !SUPPORTS_ACCOUNT_PROXY {
     return Err("当前平台不支持账号代理".to_string());
   }
-  let invalid = || "请输入无认证的 HTTP CONNECT 代理地址（http://主机:端口）".to_string();
+  let invalid = || {
+    "请输入 HTTP CONNECT 代理地址（http://主机:端口；Windows 支持 http://用户名:密码@主机:端口）"
+      .to_string()
+  };
   if !raw.get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
     || raw.bytes().any(|byte| byte.is_ascii_whitespace())
   {
@@ -340,6 +343,7 @@ pub fn parse_account_proxy(raw: &str) -> Result<Option<url::Url>, String> {
   }
   let rest = &raw[7..];
   let authority = rest.strip_suffix('/').unwrap_or(rest);
+  let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
   let explicit_port = if let Some(after_bracket) = authority.strip_prefix('[') {
     after_bracket.split_once("]:").map(|(_, port)| port)
   } else {
@@ -354,12 +358,28 @@ pub fn parse_account_proxy(raw: &str) -> Result<Option<url::Url>, String> {
   if parsed.scheme() != "http"
     || parsed.host().is_none()
     || !parsed.port_or_known_default().is_some_and(|port| port != 0)
-    || !parsed.username().is_empty()
-    || parsed.password().is_some()
     || parsed.path() != "/"
     || parsed.query().is_some()
     || parsed.fragment().is_some()
   {
+    return Err(invalid());
+  }
+  let has_username = !parsed.username().is_empty();
+  let has_password = parsed.password().is_some();
+  if has_username || has_password {
+    #[cfg(not(windows))]
+    return Err(invalid());
+    #[cfg(windows)]
+    if !has_username || !has_password {
+      return Err(invalid());
+    }
+  }
+  if let Some(password) = parsed.password() {
+    if decode_proxy_credential(password).is_err() {
+      return Err(invalid());
+    }
+  }
+  if has_username && decode_proxy_credential(parsed.username()).is_err() {
     return Err(invalid());
   }
   if let Some(url::Host::Domain(host)) = parsed.host() {
@@ -377,7 +397,46 @@ pub fn parse_account_proxy(raw: &str) -> Result<Option<url::Url>, String> {
 pub fn format_account_proxy(proxy: &url::Url) -> String {
   let host = proxy.host_str().expect("validated HTTP proxy host");
   let port = proxy.port_or_known_default().expect("validated HTTP proxy port");
+  match proxy.password() {
+    Some(password) => format!("http://{}:{password}@{host}:{port}", proxy.username()),
+    None => format!("http://{host}:{port}"),
+  }
+}
+
+fn format_account_proxy_endpoint(proxy: &url::Url) -> String {
+  let host = proxy.host_str().expect("validated HTTP proxy host");
+  let port = proxy.port_or_known_default().expect("validated HTTP proxy port");
   format!("http://{host}:{port}")
+}
+
+fn decode_proxy_credential(encoded: &str) -> Result<String, ()> {
+  let bytes = encoded.as_bytes();
+  let mut decoded = Vec::with_capacity(bytes.len());
+  let mut index = 0;
+  while index < bytes.len() {
+    if bytes[index] == b'%' {
+      if index + 2 >= bytes.len() {
+        return Err(());
+      }
+      let hi = (bytes[index + 1] as char).to_digit(16).ok_or(())? as u8;
+      let lo = (bytes[index + 2] as char).to_digit(16).ok_or(())? as u8;
+      decoded.push((hi << 4) | lo);
+      index += 3;
+    } else {
+      decoded.push(bytes[index]);
+      index += 1;
+    }
+  }
+  let decoded = String::from_utf8(decoded).map_err(|_| ())?;
+  if decoded.contains('\0') {
+    return Err(());
+  }
+  Ok(decoded)
+}
+
+#[cfg(windows)]
+fn windows_proxy_endpoint(proxy: &url::Url) -> String {
+  format_account_proxy_endpoint(proxy)
 }
 
 #[cfg(windows)]
@@ -385,7 +444,7 @@ pub fn windows_proxy_browser_args(proxy: &url::Url) -> String {
   format!(
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
      --autoplay-policy=no-user-gesture-required --proxy-server={}",
-    format_account_proxy(proxy)
+    windows_proxy_endpoint(proxy)
   )
 }
 
@@ -399,11 +458,83 @@ pub fn with_windows_account_proxy(
     return Ok(builder);
   };
   check_windows_proxy_overrides(app_id)?;
+  let mut endpoint = proxy.clone();
+  endpoint
+    .set_username("")
+    .map_err(|_| "代理地址无效".to_string())?;
+  endpoint
+    .set_password(None)
+    .map_err(|_| "代理地址无效".to_string())?;
   Ok(if proxy.port().is_some() {
-    builder.proxy_url(proxy.clone())
+    builder.proxy_url(endpoint)
   } else {
     builder.additional_browser_args(&windows_proxy_browser_args(proxy))
   })
+}
+
+#[cfg(windows)]
+pub async fn configure_windows_proxy_auth(
+  webview: &tauri::Webview,
+  proxy: Option<&url::Url>,
+) -> Result<(), String> {
+  let Some(proxy) = proxy else {
+    return Ok(());
+  };
+  let Some(encoded_password) = proxy.password() else {
+    return Ok(());
+  };
+  let username = decode_proxy_credential(proxy.username())
+    .map_err(|_| "代理用户名编码无效".to_string())?;
+  let password = decode_proxy_credential(encoded_password)
+    .map_err(|_| "代理密码编码无效".to_string())?;
+  let proxy_host = proxy
+    .host_str()
+    .expect("validated HTTP proxy host")
+    .to_ascii_lowercase();
+  let proxy_port = proxy.port_or_known_default().expect("validated HTTP proxy port");
+
+  use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_10;
+  use webview2_com::{take_pwstr, BasicAuthenticationRequestedEventHandler};
+  use windows::core::{HSTRING, Interface, PWSTR};
+
+  let (sender, receiver) = tokio::sync::oneshot::channel();
+  webview
+    .with_webview(move |platform_view| unsafe {
+      let result = platform_view.controller().CoreWebView2().and_then(|core| {
+        let core10: ICoreWebView2_10 = core.cast()?;
+        let handler = BasicAuthenticationRequestedEventHandler::create(Box::new(
+          move |_view, args| unsafe {
+            let Some(args) = args else {
+              return Ok(());
+            };
+            let mut uri = PWSTR::null();
+            args.Uri(&mut uri)?;
+            let request_uri = take_pwstr(uri);
+            let is_proxy = url::Url::parse(&request_uri).ok().is_some_and(|request| {
+              request
+                .host_str()
+                .is_some_and(|host| host.eq_ignore_ascii_case(&proxy_host))
+                && request.port_or_known_default() == Some(proxy_port)
+            });
+            if is_proxy {
+              let response = args.Response()?;
+              response.SetUserName(&HSTRING::from(username.as_str()))?;
+              response.SetPassword(&HSTRING::from(password.as_str()))?;
+            }
+            Ok(())
+          },
+        ));
+        core10.add_BasicAuthenticationRequested(&handler, &mut 0)
+      });
+      let _ = sender.send(result);
+    })
+    .map_err(|err| format!("访问 Windows WebView2 失败: {err}"))?;
+  receiver
+    .await
+    .map_err(|_| "注册 Windows 代理认证回调中断".to_string())?
+    .map_err(|err| {
+      format!("注册 Windows 代理认证回调失败（请更新 WebView2 Runtime）: {err}")
+    })
 }
 
 #[cfg(windows)]
@@ -2170,8 +2301,15 @@ pub async fn test_account_proxy(target_url: &str, raw_proxy: &str) -> Result<Pro
     .redirect(reqwest::redirect::Policy::none());
 
   if let Some(ref proxy_url) = proxy_opt {
-    let proxy = reqwest::Proxy::all(proxy_url.as_str())
+    let mut proxy = reqwest::Proxy::all(format_account_proxy_endpoint(proxy_url).as_str())
       .map_err(|e| format!("构造代理客户端失败: {e}"))?;
+    if let Some(password) = proxy_url.password() {
+      let username = decode_proxy_credential(proxy_url.username())
+        .map_err(|_| "代理用户名编码无效".to_string())?;
+      let password = decode_proxy_credential(password)
+        .map_err(|_| "代理密码编码无效".to_string())?;
+      proxy = proxy.basic_auth(&username, &password);
+    }
     builder = builder.proxy(proxy);
   }
 
@@ -2191,6 +2329,16 @@ pub async fn test_account_proxy(target_url: &str, raw_proxy: &str) -> Result<Pro
   match res {
     Ok(resp) => {
       let code = resp.status().as_u16();
+      if code == 407 && used_proxy {
+        return Ok(ProxyTestResult {
+          ok: false,
+          latency_ms,
+          status_code: Some(code),
+          target_host,
+          used_proxy,
+          message: format!("代理认证失败（HTTP 407，耗时 {latency_ms} ms）"),
+        });
+      }
       let prefix = if used_proxy { "代理连通" } else { "系统网络连通" };
       Ok(ProxyTestResult {
         ok: true,
@@ -2257,7 +2405,7 @@ mod tests {
     let domain = parse_account_proxy("http://proxy_1.example-host.local:80").unwrap().unwrap();
     assert_eq!(format_account_proxy(&domain), "http://proxy_1.example-host.local:80");
 
-    for invalid in [
+    let mut invalid_proxies = vec![
       "http://127.0.0.1",
       "http://127.0.0.1/",
       "http://127.0.0.1:",
@@ -2266,13 +2414,15 @@ mod tests {
       "http://127.0.0.1:0",
       "socks5://127.0.0.1:7890",
       "https://127.0.0.1:7890",
-      "http://user:pass@127.0.0.1:7890",
       "http://127.0.0.1:7890/path",
       "http://127.0.0.1:7890?a=1",
       "http://127.0.0.1:7890#frag",
       "http://127.0.0.1: 7890",
       "http://proxy!bad.local:7890",
-    ] {
+    ];
+    #[cfg(not(windows))]
+    invalid_proxies.push("http://user:pass@127.0.0.1:7890");
+    for invalid in invalid_proxies {
       assert!(parse_account_proxy(invalid).is_err(), "expected error for {invalid}");
     }
   }

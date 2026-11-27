@@ -35,7 +35,7 @@
   - 主动与被动检测登录态有效性，掉线时自动清理失效会话；识别错误页或受限页并标红「状态异常」与一键 **清理重登**，群聊与自动选号会自动跳过异常账号。
 - **快捷切号、托盘、代理与深色模式**：
   - 支持 `⌘1~9` / `Ctrl+1~9` 及 `⌘↑`/`⌘↓`/`⌘[`/`⌘]` 快捷切号，全局呼出/隐藏快捷键，关闭最小化到系统托盘，随系统切换深色模式。
-  - 支持每个账号独立 HTTP CONNECT 代理（`http://主机:端口`，支持 macOS / Windows / iOS）及一键测速，展示认证 Cookie 剩余有效期，一键复制当前账号 Cookie，并支持客户端内 GitHub Releases `SHA-256` 校验覆盖更新。
+  - 支持每个账号独立 HTTP CONNECT 代理（`http://主机:端口`，支持 macOS / Windows / iOS）；Windows 额外支持 HTTP Basic 用户名密码（`http://用户名:密码@主机:端口`），密码以明文保存在本机账号配置文件中。支持一键测速，展示认证 Cookie 剩余有效期，一键复制当前账号 Cookie，并支持客户端内 GitHub Releases `SHA-256` 校验覆盖更新。
 
 ---
 
@@ -115,12 +115,12 @@
 
 ## 下载与安装
 
-前往 [GitHub Releases](https://github.com/ldjx7/multi-agent-account-manager/releases) 下载对应平台安装包。当前 GitHub Actions 仅自动构建 Windows x64 安装程序；其他平台安装包需由维护者另行构建并上传，实际以 Release 资产为准：
+前往 [GitHub Releases](https://github.com/ldjx7/multi-agent-account-manager/releases) 下载对应平台文件。当前 GitHub Actions 仅自动构建 Windows x64 主程序；其他平台安装包需由维护者另行构建并上传，实际以 Release 资产为准：
 
 | 平台 | 下载文件 | 架构 / 系统要求 |
 | --- | --- | --- |
 | macOS | `account-manager-macos-universal.dmg` | Apple Silicon & Intel（macOS 14.0+） |
-| Windows | `account-manager-windows-x64-setup.exe` | x64（Windows 10 / 11） |
+| Windows | `account-manager-windows-x64.exe` | x64（Windows 10 / 11） |
 | Android | `account-manager-android-universal-release.apk` | 通用 ABI（Android 7.0+） |
 | iOS | `account-manager-ios-unsigned.ipa` | arm64 未签名安装包（iOS 17.0+，需自签） |
 
@@ -149,20 +149,21 @@
 
 ### Windows 安装注意事项
 
-1. **SmartScreen 安全拦截（「Windows 已保护你的电脑」）**：
-   - 因安装包未使用付费 EV/OV 代码签名证书签名，首次运行 `account-manager-windows-x64-setup.exe` 时 Microsoft Defender SmartScreen 可能弹出拦截窗口。
-   - 点击窗口中的 **「更多信息」**，再点击 **「仍要运行」** 即可正常安装。
+1. **便携版与 SmartScreen 提示**：
+   - Windows 发布文件是主程序 `.exe`，下载后可直接运行，不会安装开始菜单快捷方式或卸载程序。
+   - 因程序未使用付费 EV/OV 代码签名证书签名，首次运行 `account-manager-windows-x64.exe` 时 Microsoft Defender SmartScreen 可能弹出拦截窗口。
+   - 点击窗口中的 **「更多信息」**，再点击 **「仍要运行」** 即可正常启动。
 2. **安全软件误报与校验**：
    - 若杀毒软件误报拦截，可在 Release 页面查看 `latest.json` 中 `platforms.windows.sha256` 的官方哈希，与本地安装包核对一致后放行：
 
      ```powershell
-     Get-FileHash .\account-manager-windows-x64-setup.exe -Algorithm SHA256
+     Get-FileHash .\account-manager-windows-x64.exe -Algorithm SHA256
      ```
 
 3. **WebView2 运行时依赖**：
    - 依赖系统内置的 Microsoft Edge WebView2 Runtime。Windows 11 默认已自带；部分精简版或老旧 Windows 10 若首次打开空白或无法启动，请前往 [Microsoft Edge WebView2 官方下载页](https://developer.microsoft.com/microsoft-edge/webview2/) 安装「常青独立安装程序（x64）」。
-4. **安装权限与数据保留**：
-   - 如安装到受系统保护目录需通过 UAC 授权。账号配置与各账号独立 WebView2 数据目录均保存在 `%APPDATA%\com.ldjx.accountmanager\`，覆盖安装或应用内更新均不会清除已有登录状态。
+4. **数据保留与更新权限**：
+   - 账号配置与各账号独立 WebView2 数据目录均保存在 `%APPDATA%\com.ldjx.accountmanager\`。应用内更新会尝试替换当前 `.exe`；若程序所在目录不可写，请将新版本手动复制覆盖，登录态不会因此清除。
 
 ### Android 安装注意事项
 
@@ -181,10 +182,10 @@
 
 ## 应用内更新与发版
 
-- **客户端检查更新**：桌面端点击左侧栏底部「更新」按钮，Android 端点击右上角下载图标，可检查最新版本并一键下载校验安装；启动后也会静默检查一次并展示红点提醒。Windows 资产由当前 Actions 工作流提供；其他平台需在发布时另行上传安装包并更新 `latest.json`，否则客户端会引导至 Release 页面。
+- **客户端检查更新**：桌面端点击左侧栏底部「更新」按钮，Android 端点击右上角下载图标，可检查最新版本并下载更新；启动后也会静默检查一次并展示红点提醒。Windows 主程序由当前 Actions 工作流提供；其他平台需在发布时另行上传安装包并更新 `latest.json`，否则客户端会引导至 Release 页面。
 - **维护者发布新版本**：
   1. 同步更新 `package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 和 `src-tauri/tauri.conf.json` 中的应用版本号。
-  2. 提交并推送 `v*` 标签（GitHub Actions 将自动编译 Windows x64 安装包、生成仅含 Windows 资产的 `latest.json` 并创建 Release。若需发布 macOS / Android / iOS 版本，需另行构建、上传对应安装包并补充 `latest.json`）：
+  2. 提交并推送 `v*` 标签（GitHub Actions 将自动编译 Windows x64 主程序 `.exe`、生成仅含 Windows 资产的 `latest.json` 并创建 Release。若需发布 macOS / Android / iOS 版本，需另行构建、上传对应安装包并补充 `latest.json`）：
 
      ```bash
      git tag v0.2.1

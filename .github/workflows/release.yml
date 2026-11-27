@@ -1,4 +1,4 @@
-name: Build Windows installer
+name: Build Windows executable
 
 on:
   push:
@@ -34,11 +34,11 @@ jobs:
         with:
           workspaces: ./src-tauri -> target
       - run: npm ci
-      - run: npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis --ci
+      - run: npm run tauri -- build --target x86_64-pc-windows-msvc --no-bundle --ci
       - uses: actions/upload-artifact@v7
         with:
-          name: windows-x64-nsis
-          path: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+          name: windows-x64-exe
+          path: src-tauri/target/x86_64-pc-windows-msvc/release/*.exe
           if-no-files-found: error
 
   publish:
@@ -55,19 +55,19 @@ jobs:
           fetch-depth: 0
       - uses: actions/download-artifact@v7
         with:
-          name: windows-x64-nsis
+          name: windows-x64-exe
           path: ${{ runner.temp }}/artifacts/windows
       - name: Prepare release assets and latest.json
         run: |
           pub_dir="$RUNNER_TEMP/publish"
           mkdir -p "$pub_dir"
 
-          win_exe=$(find "$RUNNER_TEMP/artifacts/windows" -name '*-setup.exe' -type f | head -n 1)
+          win_exe=$(find "$RUNNER_TEMP/artifacts/windows" -maxdepth 1 -name '*.exe' -type f | head -n 1)
           if [ -z "$win_exe" ]; then
-            echo "Windows installer not found" >&2
+            echo "Windows executable not found" >&2
             exit 1
           fi
-          cp "$win_exe" "$pub_dir/account-manager-windows-x64-setup.exe"
+          cp "$win_exe" "$pub_dir/account-manager-windows-x64.exe"
 
           cfg_version=$(jq -r '.version' src-tauri/tauri.conf.json)
           if [ "${{ github.ref_type }}" = "tag" ]; then
@@ -78,8 +78,8 @@ jobs:
             tag="v${version}"
           fi
 
-          win_sha=$(sha256sum "$pub_dir/account-manager-windows-x64-setup.exe" | awk '{print $1}')
-          win_size=$(stat -c%s "$pub_dir/account-manager-windows-x64-setup.exe")
+          win_sha=$(sha256sum "$pub_dir/account-manager-windows-x64.exe" | awk '{print $1}')
+          win_size=$(stat -c%s "$pub_dir/account-manager-windows-x64.exe")
           base_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}"
           pub_date=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           prev_tag=$(git tag --sort=-creatordate | grep -vxF "$tag" | head -n 1 || true)
@@ -95,7 +95,7 @@ jobs:
             --arg notes "$notes" \
             --arg pub_date "$pub_date" \
             --arg release_page_url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${tag}" \
-            --arg win_url "${base_url}/account-manager-windows-x64-setup.exe" \
+            --arg win_url "${base_url}/account-manager-windows-x64.exe" \
             --arg win_sha "$win_sha" \
             --argjson win_size "$win_size" \
             '{
@@ -107,7 +107,7 @@ jobs:
                 windows: {
                   url: $win_url,
                   sha256: $win_sha,
-                  filename: "account-manager-windows-x64-setup.exe",
+                  filename: "account-manager-windows-x64.exe",
                   size: $win_size
                 }
               }
@@ -121,7 +121,7 @@ jobs:
         run: |
           pub_dir="$RUNNER_TEMP/publish"
           files=(
-            "$pub_dir/account-manager-windows-x64-setup.exe"
+            "$pub_dir/account-manager-windows-x64.exe"
             "$pub_dir/latest.json"
           )
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then

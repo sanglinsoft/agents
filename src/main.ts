@@ -1336,6 +1336,22 @@ function supportsAccountProxy(platform: ManagerSnapshot["platform"]): boolean {
   return platform === "macos" || platform === "windows" || platform === "ios";
 }
 
+function proxyDisplayValue(proxyUrl: string): string {
+  try {
+    const proxy = new URL(proxyUrl);
+    if (proxy.username || proxy.password) {
+      return `${proxy.protocol}//***:***@${proxy.host}`;
+    }
+  } catch {
+    const schemeEnd = proxyUrl.indexOf("://");
+    const userEnd = proxyUrl.lastIndexOf("@");
+    if (schemeEnd >= 0 && userEnd > schemeEnd) {
+      return `${proxyUrl.slice(0, schemeEnd + 3)}***@${proxyUrl.slice(userEnd + 1)}`;
+    }
+  }
+  return proxyUrl;
+}
+
 function formatGroupPickerHint(
   eligibleCount: number,
   ineligibleCount: number,
@@ -1673,11 +1689,11 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           ${supportsProxy ? `
             <label class="modal-desc" for="modal-proxy-input">HTTP CONNECT 代理（留空使用系统网络）</label>
             <div class="proxy-input-row">
-              <input id="modal-proxy-input" class="modal-input" maxlength="512" placeholder="http://127.0.0.1:7890" value="${escapeHtml(modal.proxyDraft)}" autocomplete="off" spellcheck="false" ${saving ? "disabled" : ""} />
+              <input id="modal-proxy-input" class="modal-input" maxlength="512" placeholder="${platform === "windows" ? "http://127.0.0.1:7890 或 http://用户名:密码@主机:端口" : "http://127.0.0.1:7890"}" value="${escapeHtml(modal.proxyDraft)}" autocomplete="off" spellcheck="false" ${saving ? "disabled" : ""} />
               ${!isMobilePlatform(platform) ? `<button id="proxy-test-btn" class="btn mini-test-btn" type="button" ${saving || proxyTesting ? "disabled" : ""}>${proxyTesting ? "测速中..." : "测试连接"}</button>` : ""}
             </div>
             ${testRes ? `<div id="proxy-test-result" class="proxy-test-box ${testRes.ok ? "ok" : "err"}">${escapeHtml(testRes.message)}</div>` : ""}
-            <div class="modal-hint">仅作用于内嵌页面；外部浏览器登录与更新检查不走此代理。</div>
+            <div class="modal-hint">${platform === "windows" ? "Windows 支持用户名密码（HTTP Basic）：http://用户名:密码@主机:端口；特殊字符请 URL 编码。密码以明文保存在本机账号配置文件中。" : "仅支持无认证代理。"} 仅作用于内嵌页面；外部浏览器登录与更新检查不走此代理。</div>
           ` : ""}
           <label class="modal-desc" for="modal-timezone-input">自定义时区（留空跟随系统）</label>
           <input id="modal-timezone-input" class="modal-input" maxlength="64" placeholder="IANA 时区（例如 America/New_York、Asia/Tokyo）" value="${escapeHtml(modal.timezoneDraft)}" autocomplete="off" spellcheck="false" ${saving ? "disabled" : ""} />
@@ -2243,7 +2259,7 @@ function renderMiddleContent(state: ManagerSnapshot, provider: ProviderInfo): st
             : "";
         const proxyBadgeHtml =
           supportsProxy && acc.proxyUrl
-            ? `<span class="proxy-pill" title="代理：${escapeHtml(acc.proxyUrl)}">代理</span>`
+            ? `<span class="proxy-pill" title="代理：${escapeHtml(proxyDisplayValue(acc.proxyUrl))}">代理</span>`
             : "";
         const timezoneBadgeHtml = acc.timezone
           ? `<span class="proxy-pill" title="时区：${escapeHtml(acc.timezone)}">${escapeHtml(acc.timezone)}</span>`
