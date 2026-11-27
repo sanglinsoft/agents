@@ -115,7 +115,7 @@
 
 ## 下载与安装
 
-前往 [GitHub Releases](https://github.com/ldjx7/multi-agent-account-manager/releases) 下载对应平台安装包：
+前往 [GitHub Releases](https://github.com/ldjx7/multi-agent-account-manager/releases) 下载对应平台安装包。当前 GitHub Actions 仅自动构建 Windows x64 安装程序；其他平台安装包需由维护者另行构建并上传，实际以 Release 资产为准：
 
 | 平台 | 下载文件 | 架构 / 系统要求 |
 | --- | --- | --- |
@@ -181,10 +181,10 @@
 
 ## 应用内更新与发版
 
-- **客户端检查更新**：桌面端点击左侧栏底部「更新」按钮，Android 端点击右上角下载图标，可检查最新版本并一键下载校验安装；启动后也会静默检查一次并展示红点提醒。
+- **客户端检查更新**：桌面端点击左侧栏底部「更新」按钮，Android 端点击右上角下载图标，可检查最新版本并一键下载校验安装；启动后也会静默检查一次并展示红点提醒。Windows 资产由当前 Actions 工作流提供；其他平台需在发布时另行上传安装包并更新 `latest.json`，否则客户端会引导至 Release 页面。
 - **维护者发布新版本**：
   1. 同步更新 `package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 和 `src-tauri/tauri.conf.json` 中的应用版本号。
-  2. 提交并推送 `v*` 标签（GitHub Actions 将自动编译四端安装包（macOS / Windows / Android / iOS）、生成 `latest.json` 并创建 Release）：
+  2. 提交并推送 `v*` 标签（GitHub Actions 将自动编译 Windows x64 安装包、生成仅含 Windows 资产的 `latest.json` 并创建 Release。若需发布 macOS / Android / iOS 版本，需另行构建、上传对应安装包并补充 `latest.json`）：
 
      ```bash
      git tag v0.2.1
